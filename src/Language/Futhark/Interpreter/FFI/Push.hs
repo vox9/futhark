@@ -95,8 +95,13 @@ lazyGet shp vr = get shp vr
 -- | Put these values on the server as the arguments of the given entry point.
 putArgs :: Name -> [I.Value m] -> ServerM [ValueRef]
 putArgs fn vs = do
-  ts <- inputs fn
-  zipWithM put ts vs
+  ts <- consumedInputs fn
+  zipWithM putArg ts vs
+  where
+    -- Push consumed arguments as fresh copies
+    putArg (True, t) v | hasLazy v = put t =<< getLazy v
+    -- Otherwise, push normally
+    putArg (_, t) v = put t v
 
 put :: TypeName -> I.Value m -> ServerM ValueRef
 put _ (I.ValuePrim p) = putPrim p

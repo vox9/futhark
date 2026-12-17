@@ -13,6 +13,7 @@ module Language.Futhark.Interpreter.FFI.ServerM
     call,
     -- Interrogation
     inputs,
+    consumedInputs,
     output,
     kind,
     vtype,
@@ -260,6 +261,11 @@ inputs :: Name -> ServerM [FS.TypeName]
 inputs fn = do
   s <- askServer
   map FS.inputType <$> (liftIO (FS.cmdInputs s $ nameToText fn) >>= throwServerLeft ("cmdInputs failed on function " ++ nameToString fn ++ "."))
+
+consumedInputs :: Name -> ServerM [(Bool, FS.TypeName)]
+consumedInputs fn = do
+  s <- askServer
+  map (\i -> (FS.inputConsumed i, FS.inputType i)) <$> (liftIO (FS.cmdInputs s $ nameToText fn) >>= throwServerLeft ("cmdInputs failed on function " ++ nameToString fn ++ "."))
 
 output :: Name -> ServerM FS.TypeName
 output fn = do
