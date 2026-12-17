@@ -11,10 +11,11 @@ module Language.Futhark.Interpreter.FFI.Push
 where
 
 import Control.Monad (zipWithM)
-import Control.Monad.Except (throwError)
+import Control.Monad.Except (catchError, throwError)
 import Data.Array qualified as A
 import Data.Map qualified as M
 import Data.Text qualified as T
+import Futhark.Data qualified as D
 import Language.Futhark.Interpreter.FFI.ServerM
 import Language.Futhark.Interpreter.Values qualified as I
 import Language.Futhark.Syntax (Int64, Name, nameToString)
@@ -29,6 +30,13 @@ get rshp@(I.ShapeDim {}) vr
       -- Retrieving the array in one go is much faster than element by
       -- element.
       maybe (getArray rshp) (pure . I.fromDataValue) =<< getData vr
+  | I.ShapeRecord _ <- elemOf rshp = do
+      -- Unzip on the server, so fields are fetched in bulk
+      fts <- fieldOrder =<< elemType =<< vtype vr
+      vrs <- unzipArray vr $ length fts
+
+      fvs <- zipWithM (\(fn, _) fvr -> (fn,) <$> get (fieldShape fn rshp) fvr) fts vrs
+      pure $ zipFields rshp fvs
   | otherwise = getArray rshp
   where
     primArray (I.ShapeDim _ shp) = primArray shp
@@ -88,11 +96,31 @@ put tn pv@(I.ValueArray shp _)
   | hasLazy pv = put tn =<< getLazy pv
   | otherwise = do
       et <- elemType tn
-      mapM (put et) (flatten pv) >>= mkArray tn (dims shp)
+      let es = flatten pv
+          putElems = mapM (put et) es >>= mkArray tn (dims shp)
+
+      case primArrayData et (dims shp) =<< mapM primOf es of
+        -- Arrays of primitives
+        Just d
+          | D.valueTypeTextNoDims (D.valueType d) == tn -> putData d
+        _
+          -- Arrays of records
+          | I.ShapeRecord _ <- elemOf shp ->
+              putRecArray et (length (dims shp)) `catchError` const putElems
+          | otherwise -> putElems
   where
+    putRecArray et r = do
+      fts <- fieldOrder et
+      vrs <- mapM (\(fn, ft) -> put (T.replicate r "[]" <> ft) (projectField fn pv)) fts
+      zipArrays tn vrs
+    
     flatten :: I.Value m -> [I.Value m]
-    flatten (I.ValueArray _ a) = foldl (\o n -> o ++ flatten n) [] $ A.elems a
+    flatten (I.ValueArray _ a) = concatMap flatten $ A.elems a
     flatten v = [v]
+
+    primOf (I.ValuePrim p) = Just p
+    primOf _ = Nothing
+
     dims :: I.ValueShape -> [Int64]
     dims (I.ShapeDim n cshp) = n : dims cshp
     dims _ = []
@@ -115,6 +143,32 @@ put tn v@(I.ValueLazyFFI {}) = do
   iv <- getLazy v
   put tn iv
 put _ v = error $ "Values of type " ++ show v ++ " are unsupported in FFI."
+
+-- | The shape of the innermost elements of an array
+elemOf :: I.ValueShape -> I.ValueShape
+elemOf (I.ShapeDim _ shp) = elemOf shp
+elemOf shp = shp
+
+-- | The shape of the array an unzipped field from an array of records
+fieldShape :: Name -> I.ValueShape -> I.ValueShape
+fieldShape f (I.ShapeDim n shp) = I.ShapeDim n $ fieldShape f shp
+fieldShape f (I.ShapeRecord fs)
+  | Just shp <- M.lookup f fs = shp
+fieldShape f shp = error $ "No field " ++ nameToString f ++ " in shape " ++ show shp ++ "."
+
+projectField :: Name -> I.Value m -> I.Value m
+projectField f (I.ValueArray shp a) = I.ValueArray (fieldShape f shp) $ fmap (projectField f) a
+projectField f (I.ValueRecord fs)
+  | Just v <- M.lookup f fs = v
+projectField f v = error $ "No field " ++ nameToString f ++ " in value " ++ show v ++ "."
+
+zipFields :: I.ValueShape -> [(Name, I.Value m)] -> I.Value m
+zipFields shp@(I.ShapeDim n eshp) fvs =
+  I.ValueArray shp $ toArray [zipFields eshp $ map (fmap (at i)) fvs | i <- [0 .. n - 1]]
+  where
+    at i (I.ValueArray _ a) = a A.! fromIntegral i
+    at _ v = error $ "Expected an array of a field, but found: " ++ show v
+zipFields _ fvs = I.ValueRecord $ M.fromList fvs
 
 -- | How much of the shape of a value its type determines. Array dimensions may
 -- be unknown at the type level, so they must be extracted from the actual

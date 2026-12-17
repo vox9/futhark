@@ -19,6 +19,7 @@ module Language.Futhark.Interpreter.FFI.ServerM
     getPrim,
     putPrim,
     putData,
+    primArrayData,
     getData,
     -- Arrays
     rank,
@@ -31,6 +32,7 @@ module Language.Futhark.Interpreter.FFI.ServerM
     mkRecord,
     project,
     unzipArray,
+    zipArrays,
     -- Sums
     variants,
     mkSum,
@@ -88,6 +90,54 @@ dToP (D.F16Value _ vs) = FloatValue $ Float16Value $ vs V.! 0
 dToP (D.F32Value _ vs) = FloatValue $ Float32Value $ vs V.! 0
 dToP (D.F64Value _ vs) = FloatValue $ Float64Value $ vs V.! 0
 dToP (D.BoolValue _ vs) = BoolValue $ vs V.! 0
+
+-- | Primitives as a Data Value array, if they are all of type `et`
+primArrayData :: FS.TypeName -> [Int64] -> [PrimValue] -> Maybe D.Value
+primArrayData et dims ps =
+  case et of
+    "i8" -> D.I8Value shp <$> vec i8
+    "i16" -> D.I16Value shp <$> vec i16
+    "i32" -> D.I32Value shp <$> vec i32
+    "i64" -> D.I64Value shp <$> vec i64
+    "u8" -> D.U8Value shp <$> vec u8
+    "u16" -> D.U16Value shp <$> vec u16
+    "u32" -> D.U32Value shp <$> vec u32
+    "u64" -> D.U64Value shp <$> vec u64
+    "f16" -> D.F16Value shp <$> vec f16
+    "f32" -> D.F32Value shp <$> vec f32
+    "f64" -> D.F64Value shp <$> vec f64
+    "bool" -> D.BoolValue shp <$> vec bool
+    _ -> Nothing
+  where
+    shp = V.fromList $ map fromIntegral dims
+
+    vec :: (V.Storable a) => (PrimValue -> Maybe a) -> Maybe (V.Vector a)
+    vec f = V.fromList <$> mapM f ps
+
+    i8 (SignedValue (Int8Value x)) = Just x
+    i8 _ = Nothing
+    i16 (SignedValue (Int16Value x)) = Just x
+    i16 _ = Nothing
+    i32 (SignedValue (Int32Value x)) = Just x
+    i32 _ = Nothing
+    i64 (SignedValue (Int64Value x)) = Just x
+    i64 _ = Nothing
+    u8 (UnsignedValue (Int8Value x)) = Just (fromIntegral x :: Word8)
+    u8 _ = Nothing
+    u16 (UnsignedValue (Int16Value x)) = Just (fromIntegral x :: Word16)
+    u16 _ = Nothing
+    u32 (UnsignedValue (Int32Value x)) = Just (fromIntegral x :: Word32)
+    u32 _ = Nothing
+    u64 (UnsignedValue (Int64Value x)) = Just (fromIntegral x :: Word64)
+    u64 _ = Nothing
+    f16 (FloatValue (Float16Value x)) = Just x
+    f16 _ = Nothing
+    f32 (FloatValue (Float32Value x)) = Just x
+    f32 _ = Nothing
+    f64 (FloatValue (Float64Value x)) = Just x
+    f64 _ = Nothing
+    bool (BoolValue x) = Just x
+    bool _ = Nothing
 
 newtype ValueRef = ValueRef (IORef FS.VarName)
 
@@ -301,6 +351,15 @@ unzipArray src n = do
   liftIO (FS.cmdUnzip s nsrc ndsts)
     >>= throwServerJust ("cmdUnzip failed on variable " ++ T.unpack nsrc ++ ".")
   mapM mkValueRef ndsts
+
+zipArrays :: FS.TypeName -> [ValueRef] -> ServerM ValueRef
+zipArrays tn vrs = do
+  s <- askServer
+  vns <- mapM varName vrs
+  dst <- uniqueName
+  liftIO (FS.cmdZip s dst tn vns)
+    >>= throwServerJust ("cmdZip failed on type " ++ T.unpack tn ++ " with variables " ++ csList (map T.unpack vns) ++ ".")
+  mkValueRef dst
 
 mkRecord :: FS.TypeName -> M.Map Name ValueRef -> ServerM ValueRef
 mkRecord tn vrm = do
