@@ -5,6 +5,7 @@ module Language.Futhark.Interpreter.FFI.Push
     hasLazy,
     getLazy,
     lazyGet,
+    lazyResult,
     ResShape (..),
     resultShape,
   )
@@ -91,6 +92,17 @@ lazyGet (I.ShapeRecord sm) vr =
   I.ValueRecord
     <$> sequence (M.mapWithKey (\fn cshp -> project vr fn >>= lazyGet cshp) sm)
 lazyGet shp vr = get shp vr
+
+lazyResult :: ResShape -> ValueRef -> ServerM (I.Value m)
+lazyResult (ResRecord fs) vr =
+  I.ValueRecord <$> M.traverseWithKey (\fn rshp -> lazyResult rshp =<< project vr fn) fs
+lazyResult (ResSum cs) vr = do
+  (vn, vrs) <- destruct vr
+  rshps <- throwNothing ("Unexpected variant " ++ nameToString vn ++ ".") $ M.lookup vn cs
+  shps <- zipWithM resultShape rshps vrs
+
+  I.ValueSum (I.ShapeSum (M.singleton vn shps)) vn <$> zipWithM get shps vrs
+lazyResult rshp vr = flip lazyGet vr =<< resultShape rshp vr
 
 -- | Put these values on the server as the arguments of the given entry point.
 putArgs :: Name -> [I.Value m] -> ServerM [ValueRef]

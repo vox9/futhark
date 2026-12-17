@@ -1369,9 +1369,7 @@ extCall n ret env ps = do
     t = toStruct $ snd $ unfoldFunType $ retType ret
     call resshp = do
       FFI.gc
-      vr <- FFI.call n =<< FFI.putArgs n ps
-      shp <- FFI.resultShape resshp vr
-      FFI.lazyGet shp vr
+      FFI.lazyResult resshp =<< FFI.call n =<< FFI.putArgs n ps
 
 -- | Describe a result type for 'FFI.resultShape'. Arrays, records, and sums
 -- with existential sizes are merely described, never evaluated; only what is
