@@ -999,7 +999,10 @@ void cmd_index(struct server_state *s, const char *args[]) {
     return;
   }
 
-  a->index(s->ctx, value_ptr(&to->value), from->value.value.v_ptr, indices);
+  int err = a->index(s->ctx, value_ptr(&to->value), from->value.value.v_ptr, indices);
+  err |= futhark_context_sync(s->ctx);
+
+  error_check(s, err);
 }
 
 void cmd_zip(struct server_state *s, const char *args[]) {
