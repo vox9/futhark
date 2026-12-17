@@ -12,6 +12,7 @@ where
 
 import Control.Monad (zipWithM)
 import Control.Monad.Except (catchError, throwError)
+import Control.Monad.State (evalStateT, gets, lift, modify)
 import Data.Array qualified as A
 import Data.Map qualified as M
 import Data.Text qualified as T
@@ -65,14 +66,23 @@ hasLazy _ = False
 
 -- | Get all the values residing on the server. The resulting 'I.Value' has no
 -- 'I.ValueLazyFFI' in it.
+-- Each server array is retrieved at most once.
 getLazy :: I.Value a -> ServerM (I.Value a)
-getLazy (I.ValueArray shp arr) = I.ValueArray shp <$> mapM getLazy arr
-getLazy (I.ValueRecord m) = I.ValueRecord <$> mapM getLazy m
-getLazy (I.ValueSum shp vn vs) = I.ValueSum shp vn <$> mapM getLazy vs
-getLazy (I.ValueLazyFFI shp r os) = do
-  v <- get shp r
-  pure $ foldl (\(I.ValueArray _ a) i -> a A.! fromIntegral i) v $ reverse os
-getLazy v = pure v
+getLazy v0 = evalStateT (go v0) M.empty
+  where
+    go (I.ValueArray shp arr) = I.ValueArray shp <$> mapM go arr
+    go (I.ValueRecord m) = I.ValueRecord <$> mapM go m
+    go (I.ValueSum shp vn vs) = I.ValueSum shp vn <$> mapM go vs
+    go (I.ValueLazyFFI shp r os) = do
+      vn <- lift $ varName r
+      v <- maybe (fetch vn) pure =<< gets (M.lookup vn)
+      pure $ foldl (\(I.ValueArray _ a) i -> a A.! fromIntegral i) v $ reverse os
+      where
+        fetch vn = do
+          v <- lift $ get shp r
+          modify $ M.insert vn v
+          pure v
+    go v = pure v
 
 -- | As 'get', but arrays, including those in records, are left on the server.
 lazyGet :: I.ValueShape -> ValueRef -> ServerM (I.Value m)

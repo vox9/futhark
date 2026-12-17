@@ -1,6 +1,7 @@
 module Language.Futhark.Interpreter.FFI.ServerM
   ( FS.TypeName,
     ValueRef,
+    varName,
     Server,
     startServer,
     newServer,
