@@ -43,7 +43,7 @@ module Language.Futhark.Interpreter.FFI.ServerM
 where
 
 import Control.Exception (catch)
-import Control.Monad (replicateM)
+import Control.Monad (replicateM, when)
 import Control.Monad.Except (ExceptT, MonadError, runExceptT, throwError)
 import Control.Monad.IO.Class (MonadIO (liftIO))
 import Control.Monad.Reader (ReaderT, asks, runReaderT)
@@ -203,12 +203,21 @@ mkValueRef n = do
 gc :: ServerM ()
 gc = freeVars =<< liftIO . AL.flush =<< askQueue
 
+maxCommandLength :: Int
+maxCommandLength = 10000
+
 freeVars :: [FS.VarName] -> ServerM ()
+freeVars [] = pure ()
 freeVars vns = do
   s <- askServer
-  liftIO (FS.cmdFree s vns)
-    >>= throwServerJust ("cmdFree failed on variables " ++ csList (map T.unpack vns) ++ ".")
-  modifyLive (`S.difference` S.fromList vns)
+  -- Free in chunks, to stay under maximum command length
+  let (vns', rest) = splitAt (maxCommandLength - 2) vns
+
+  liftIO (FS.cmdFree s vns')
+    >>= throwServerJust ("cmdFree failed on variables " ++ csList (map T.unpack vns') ++ ".")
+  modifyLive (`S.difference` S.fromList vns')
+
+  freeVars rest
 
 -- | End the use of this 'Server'. The variables of the given values are
 -- adopted by the caller under the given names, and every other variable we
@@ -302,6 +311,9 @@ elemType tn = do
 
 mkArray :: FS.TypeName -> [Int64] -> [ValueRef] -> ServerM ValueRef
 mkArray tn dims vs = do
+  when (3 + length dims + length vs >= maxCommandLength) $
+    throwError $ "TODO: Cannot construct an array of " ++ show (length vs) ++ " elements of type " ++ T.unpack tn ++ " on the server, as the command is too long."
+
   s <- askServer
   vns <- mapM varName vs
   dst <- uniqueName
