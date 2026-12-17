@@ -44,6 +44,7 @@ module Language.Futhark.Interpreter.FFI.ServerM
   )
 where
 
+import Control.Concurrent (yield)
 import Control.Exception (catch)
 import Control.Monad (replicateM, when)
 import Control.Monad.Except (ExceptT, MonadError, runExceptT, throwError)
@@ -56,6 +57,7 @@ import Data.Set qualified as S
 import Data.Text qualified as T
 import Data.Unique (hashUnique, newUnique)
 import Data.Vector.Storable qualified as V
+import System.Mem (performMajorGC)
 import Futhark.Data qualified as D
 import Futhark.Server qualified as FS
 import Futhark.Server.Values qualified as FS
@@ -244,17 +246,28 @@ release adopted = do
   freeVars . S.toList =<< liftIO . readIORef =<< ServerM (asks live)
   pure dsts
 
-call :: Name -> [ValueRef] -> ServerM ValueRef
-call fn ps = do
+tryCall :: Name -> [ValueRef] -> ServerM (Either FS.CmdFailure ValueRef)
+tryCall fn ps = do
   s <- askServer
   nps <- mapM varName ps
   ndst <- uniqueName
-  -- A failing call is usually the program itself failing (e.g. OOB), so report
-  -- just what the server said.
-  _ <-
-    liftIO (FS.cmdCall s (nameToText fn) ndst nps)
-      >>= either (throwError . T.unpack . T.unlines . FS.failureMsg) pure
-  mkValueRef ndst
+  r <- liftIO $ FS.cmdCall s (nameToText fn) ndst nps
+
+  either (pure . Left) (const $ Right <$> mkValueRef ndst) r
+
+call :: Name -> ServerM [ValueRef] -> ServerM ValueRef
+call fn args = do
+  r <- tryCall fn =<< args
+  case r of
+    Right v -> pure v
+    Left f
+      | take 1 (FS.failureMsg f) == ["Out of memory."] -> do
+          liftIO $ performMajorGC >> yield
+          gc
+          call' =<< args
+      | otherwise -> throwError . T.unpack . T.unlines $ FS.failureMsg f
+  where
+    call' ps = either (throwError . T.unpack . T.unlines . FS.failureMsg) pure =<< tryCall fn ps
 
 -- Interrogation
 inputs :: Name -> ServerM [FS.TypeName]

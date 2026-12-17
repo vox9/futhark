@@ -300,7 +300,7 @@ compileCode (Allocate name (Count (TPrimExp e)) space) = do
                  }
                 }|]
     _ ->
-      allocMem name size space [C.cstm|{err = 1; goto cleanup;}|]
+      allocMem name size space [C.cstm|{err = FUTHARK_OUT_OF_MEMORY; goto cleanup;}|]
 compileCode (Free name space) = do
   cached <- isJust <$> cacheMem name
   unless cached $ unRefMem name space

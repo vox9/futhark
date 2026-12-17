@@ -388,12 +388,28 @@ void cmd_call(struct server_state *s, const char *args[]) {
 
   int64_t t_start = get_wall_time();
   int err = e->f(s->ctx, out, ins);
-  err |= futhark_context_sync(s->ctx);
+  int sync_err = futhark_context_sync(s->ctx);
+  int oom = err == FUTHARK_OUT_OF_MEMORY || sync_err == FUTHARK_OUT_OF_MEMORY;
+  err |= sync_err;
   int64_t t_end = get_wall_time();
   long long int elapsed_usec = t_end - t_start;
   printf("runtime: %lld\n", elapsed_usec);
 
-  error_check(s, err);
+  // Report OOM errors
+  if (oom) {
+    failure();
+    // TODO: This should be documented
+    printf("Out of memory.\n");
+
+    char *error = futhark_context_get_error(s->ctx);
+    if (error != NULL) {
+      puts(error);
+    }
+    free(error);
+  } else {
+    error_check(s, err);
+  }
+
   if (err != 0) {
     // Need to uncreate the output variable, which would otherwise be left
     // in an uninitialised state.

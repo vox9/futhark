@@ -50,7 +50,15 @@ defCall :: CallCompiler op s
 defCall dests fname args = do
   let out_args = [[C.cexp|&$id:d|] | d <- dests]
       args' = [C.cexp|ctx|] : out_args ++ args
-  item [C.citem|if ($id:(funName fname)($args:args') != 0) { err = 1; goto cleanup; }|]
+  -- Handle OOM
+  item
+    [C.citem|{
+       int call_err = $id:(funName fname)($args:args');
+       if (call_err != 0) {
+         err = call_err == FUTHARK_OUT_OF_MEMORY ? FUTHARK_OUT_OF_MEMORY : 1;
+         goto cleanup;
+       }
+     }|]
 
 defError :: ErrorCompiler op s
 defError msg stacktrace = do
