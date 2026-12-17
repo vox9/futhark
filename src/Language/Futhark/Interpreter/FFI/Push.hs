@@ -157,6 +157,7 @@ put tn v@(I.ValueLazyFFI {}) = do
   -- one does have to go through the interpreter.
   iv <- getLazy v
   put tn iv
+put _ I.ValueAD {} = throwError "AD is not supported in FFI calls."
 put _ v = error $ "Values of type " ++ show v ++ " are unsupported in FFI."
 
 -- | The shape of the innermost elements of an array
