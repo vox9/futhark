@@ -94,15 +94,19 @@ arrayLibraryFunctions pub space pt signed rank = do
 
   new_body <- collect $ do
     prepareNewMem [C.cexp|arr|] space shape pt
-    copy
-      CopyNoBarrier
-      [C.cexp|arr->mem.mem|]
-      [C.cexp|0|]
-      space
-      [C.cexp|(const unsigned char*)data|]
-      [C.cexp|0|]
-      DefaultSpace
-      [C.cexp|((size_t)$exp:arr_size) * $int:(primByteSize pt::Int)|]
+    -- Skip the copy on OOM
+    copy_body <-
+      collect $
+        copy
+          CopyNoBarrier
+          [C.cexp|arr->mem.mem|]
+          [C.cexp|0|]
+          space
+          [C.cexp|(const unsigned char*)data|]
+          [C.cexp|0|]
+          DefaultSpace
+          [C.cexp|((size_t)$exp:arr_size) * $int:(primByteSize pt::Int)|]
+    stm [C.cstm|if (err == 0) { $items:copy_body }|]
 
   new_raw_body <- collect $ do
     resetMem [C.cexp|arr->mem|] space

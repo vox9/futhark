@@ -344,6 +344,17 @@ void error_check(struct server_state *s, int err) {
   }
 }
 
+// Report OOM errors, so the client can free variables and retry
+void oom_failure(struct server_state *s) {
+  failure();
+  printf("Out of memory.\n");
+  char *error = futhark_context_get_error(s->ctx);
+  if (error != NULL) {
+    puts(error);
+  }
+  free(error);
+}
+
 void cmd_call(struct server_state *s, const char *args[]) {
   const char *name = get_arg(args, 0);
 
@@ -395,17 +406,8 @@ void cmd_call(struct server_state *s, const char *args[]) {
   long long int elapsed_usec = t_end - t_start;
   printf("runtime: %lld\n", elapsed_usec);
 
-  // Report OOM errors
   if (oom) {
-    failure();
-    // TODO: This should be documented
-    printf("Out of memory.\n");
-
-    char *error = futhark_context_get_error(s->ctx);
-    if (error != NULL) {
-      puts(error);
-    }
-    free(error);
+    oom_failure(s);
   } else {
     error_check(s, err);
   }
@@ -452,12 +454,17 @@ void cmd_restore(struct server_state *s, const char *args[]) {
     }
 
     errno = 0;
-    if (t->restore(t->aux, f, s->ctx, value_ptr(&v->value)) != 0) {
+    int err = t->restore(t->aux, f, s->ctx, value_ptr(&v->value));
+    if (err != 0) {
       bad = 1;
-      failure();
-      printf("Failed to restore variable %s.\n"
-             "Possibly malformed data in %s (errno: %s)\n",
-             vname, fname, strerror(errno));
+      if (err == FUTHARK_OUT_OF_MEMORY) {
+        oom_failure(s);
+      } else {
+        failure();
+        printf("Failed to restore variable %s.\n"
+               "Possibly malformed data in %s (errno: %s)\n",
+               vname, fname, strerror(errno));
+      }
       drop_variable(s, v);
       break;
     }

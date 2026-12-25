@@ -44,20 +44,21 @@ module Language.Futhark.Interpreter.FFI.ServerM
   )
 where
 
-import Control.Concurrent (yield)
 import Control.Exception (catch)
-import Control.Monad (replicateM, when)
+import Control.Monad (filterM, replicateM, when)
 import Control.Monad.Except (ExceptT, MonadError, runExceptT, throwError)
 import Control.Monad.IO.Class (MonadIO (liftIO))
 import Control.Monad.Reader (ReaderT, asks, runReaderT)
 import Data.IORef (IORef, atomicModifyIORef', mkWeakIORef, newIORef, readIORef)
 import Data.List (intercalate)
 import Data.Map qualified as M
+import Data.Maybe (isNothing)
 import Data.Set qualified as S
 import Data.Text qualified as T
 import Data.Unique (hashUnique, newUnique)
 import Data.Vector.Storable qualified as V
 import System.Mem (performMajorGC)
+import System.Mem.Weak (Weak, deRefWeak)
 import Futhark.Data qualified as D
 import Futhark.Server qualified as FS
 import Futhark.Server.Values qualified as FS
@@ -145,12 +146,14 @@ primArrayData et dims ps =
 
 newtype ValueRef = ValueRef (IORef FS.VarName)
 
+-- | Variables created by us that have not yet been freed
+type Live = M.Map FS.VarName (Weak (IORef FS.VarName))
+
 data Server = Server
   { server :: FS.Server,
     -- | Variables whose 'ValueRef' has been garbage collected.
     queue :: AL.AtomicList FS.VarName,
-    -- | Variables created by us that have not yet been freed.
-    live :: IORef (S.Set FS.VarName)
+    live :: IORef Live
   }
 
 newtype ServerM a = ServerM (ReaderT Server (ExceptT String IO) a)
@@ -168,7 +171,10 @@ askServer = ServerM $ asks server
 askQueue :: ServerM (AL.AtomicList FS.VarName)
 askQueue = ServerM $ asks queue
 
-modifyLive :: (S.Set FS.VarName -> S.Set FS.VarName) -> ServerM ()
+askLive :: ServerM Live
+askLive = liftIO . readIORef =<< ServerM (asks live)
+
+modifyLive :: (Live -> Live) -> ServerM ()
 modifyLive f = do
   r <- ServerM $ asks live
   liftIO $ atomicModifyIORef' r $ (,()) . f
@@ -198,14 +204,18 @@ uniqueName = ("v" <>) . T.show . hashUnique <$> liftIO newUnique
 
 mkValueRef :: FS.VarName -> ServerM ValueRef
 mkValueRef n = do
-  modifyLive $ S.insert n
   r <- liftIO $ newIORef n
   q <- askQueue
-  _ <- liftIO $ mkWeakIORef r $ AL.prepend n q
+  w <- liftIO $ mkWeakIORef r $ AL.prepend n q
+  modifyLive $ M.insert n w
   pure $ ValueRef r
 
 gc :: ServerM ()
-gc = freeVars =<< liftIO . AL.flush =<< askQueue
+gc = do
+  vns <- liftIO . AL.flush =<< askQueue
+  -- Skip variables already freed by `collect`
+  l <- askLive
+  freeVars $ filter (`M.member` l) vns
 
 maxCommandLength :: Int
 maxCommandLength = 10000
@@ -219,7 +229,7 @@ freeVars vns = do
 
   liftIO (FS.cmdFree s vns')
     >>= throwServerJust ("cmdFree failed on variables " ++ csList (map T.unpack vns') ++ ".")
-  modifyLive (`S.difference` S.fromList vns')
+  modifyLive (`M.withoutKeys` S.fromList vns')
 
   freeVars rest
 
@@ -242,8 +252,8 @@ release adopted = do
               >>= throwServerJust ("cmdRename failed on variable " ++ T.unpack src ++ ".")
             pure (M.insert src dst renamed, dst)
   (renamed, dsts) <- mapAccumLM adopt mempty $ zip srcs $ map snd adopted
-  modifyLive (`S.difference` M.keysSet renamed)
-  freeVars . S.toList =<< liftIO . readIORef =<< ServerM (asks live)
+  modifyLive (`M.withoutKeys` M.keysSet renamed)
+  freeVars . M.keys =<< askLive
   pure dsts
 
 tryCall :: Name -> [ValueRef] -> ServerM (Either FS.CmdFailure ValueRef)
@@ -261,13 +271,30 @@ call fn args = do
   case r of
     Right v -> pure v
     Left f
-      | take 1 (FS.failureMsg f) == ["Out of memory."] -> do
-          liftIO $ performMajorGC >> yield
-          gc
+      | outOfMemory f -> do
+          collect
           call' =<< args
       | otherwise -> throwError . T.unpack . T.unlines $ FS.failureMsg f
   where
     call' ps = either (throwError . T.unpack . T.unlines . FS.failureMsg) pure =<< tryCall fn ps
+
+outOfMemory :: FS.CmdFailure -> Bool
+outOfMemory f = take 1 (FS.failureMsg f) == ["Out of memory."]
+
+-- | Force a GC, and free all dead variables without waiting for finalizers
+collect :: ServerM ()
+collect = do
+  liftIO performMajorGC
+  dead <- liftIO . filterM (fmap isNothing . deRefWeak . snd) . M.toList =<< askLive
+  freeVars $ map fst dead
+
+-- | Run a command, and retry it once on OOM
+retryOOM :: IO (Maybe FS.CmdFailure) -> ServerM (Maybe FS.CmdFailure)
+retryOOM cmd = do
+  r <- liftIO cmd
+  case r of
+    Just f | outOfMemory f -> collect >> liftIO cmd
+    _ -> pure r
 
 -- Interrogation
 inputs :: Name -> ServerM [FS.TypeName]
@@ -314,7 +341,7 @@ putData :: D.Value -> ServerM ValueRef
 putData v = do
   s <- askServer
   ndst <- uniqueName
-  liftIO (FS.putValue s ndst v)
+  retryOOM (FS.putValue s ndst v)
     >>= throwServerJust ("Failed to put value of type " ++ T.unpack (D.valueTypeText (D.valueType v)) ++ ".")
   mkValueRef ndst
 

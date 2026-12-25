@@ -162,7 +162,7 @@ typeBoilerplate manifest (tname, TypeArray c_type_name et rank ops) =
                                      const typename int64_t* shape) {
                 typename $id:c_type_name *out = (typename $id:c_type_name*) outp;
                 *out = $id:(arrayNew ops)(ctx, p, $args:shape_args);
-                return 0;
+                return *out == NULL ? FUTHARK_OUT_OF_MEMORY : 0;
               }
               int $id:array_set_wrap(struct futhark_context *ctx,
                                      typename $id:c_type_name arr,
