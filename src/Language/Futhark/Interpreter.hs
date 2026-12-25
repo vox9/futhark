@@ -180,7 +180,13 @@ localExts m = do
   pure x
 
 extEnv :: EvalM Env
-extEnv = valEnv . M.map (Nothing,) <$> getExts
+extEnv = flip Env mempty . M.map onExt <$> getExts
+  where
+    onExt v
+      | ValuePrim (SignedValue (Int64Value x)) <- v,
+        x == unknownSize =
+          TermUnknownSize
+      | otherwise = TermValue Nothing v
 
 valueStructType :: ValueType -> StructType
 valueStructType = first $ flip sizeFromInteger mempty . toInteger
@@ -263,12 +269,34 @@ evalWithExts env e = do
   size_env <- extEnv
   eval (size_env <> env) e
 
+-- | Marks an existential size that only occurs in absent constructors of an FFI
+-- result. Using it is an error
+unknownSize :: Int64
+unknownSize = minBound
+
+unknownSizeError :: SrcLoc -> Env -> EvalM a
+unknownSizeError loc env =
+  bad loc env $
+    "The size of an array in a constructor that is absent from the result of "
+      <> "a compiled entry point is unknown."
+
+-- | Evaluate a size, which is unknown if it depends on an unknown size
+evalSize :: Env -> Exp -> EvalM Int64
+evalSize env e = do
+  size_env <- extEnv
+  let unknown v = case M.lookup v $ envTerm $ size_env <> env of
+        Just TermUnknownSize -> True
+        _ -> False
+  if any unknown $ fvVars $ freeInExp e
+    then pure unknownSize
+    else asInt64 <$> eval (size_env <> env) e
+
 evalResolved ::
   ([(VName, ([VName], EvalType))], [(VName, SizeClosure)]) ->
   EvalM Env
 evalResolved (ts, ds) = do
   ts' <- mapM (traverse $ \(bound, t) -> first onDim <$> evalType (S.fromList bound) t) ts
-  ds' <- mapM (traverse $ \(SizeClosure env e) -> asInt64 <$> evalWithExts env e) ds
+  ds' <- mapM (traverse $ \(SizeClosure env e) -> evalSize env e) ds
   pure $ typeEnv (M.fromList ts') <> i64Env (M.fromList ds')
   where
     onDim (Left x) = SizeClosure mempty $ sizeFromInteger (toInteger x) mempty
@@ -371,11 +399,14 @@ data TermBinding
     --  is the type of the instantiation.
     TermPoly (Maybe T.BoundV) (EvalType -> EvalM Value)
   | TermModule Module
+  | -- | An existential size equal to `unknownSize`
+    TermUnknownSize
 
 instance Show TermBinding where
   show (TermValue bv v) = unwords ["TermValue", show bv, show v]
   show (TermPoly bv _) = unwords ["TermPoly", show bv]
   show (TermModule m) = unwords ["TermModule", show m]
+  show TermUnknownSize = "TermUnknownSize"
 
 data TypeBinding
   = TypeConBinding
@@ -438,12 +469,13 @@ typeEnv m =
     }
 
 i64Env :: M.Map VName Int64 -> Env
-i64Env = valEnv . M.map f
+i64Env = flip Env mempty . M.map f
   where
-    f x =
-      ( Just $ T.BoundV [] $ Scalar $ Prim $ Signed Int64,
-        ValuePrim $ SignedValue $ Int64Value x
-      )
+    f x
+      | x == unknownSize = TermUnknownSize
+      | otherwise =
+          TermValue (Just $ T.BoundV [] $ Scalar $ Prim $ Signed Int64) $
+            ValuePrim (SignedValue $ Int64Value x)
 
 instance Show InterpreterError where
   show (InterpreterError s) = T.unpack s
@@ -759,7 +791,7 @@ evalType :: S.Set VName -> EvalType -> EvalM (TypeBase (Either Int64 SizeClosure
 evalType outer_bound t = do
   let evalDim bound _ (SizeClosure env e)
         | canBeEvaluated bound e =
-            Left . asInt64 <$> evalWithExts env e
+            Left <$> evalSize env e
       evalDim _ _ e = pure $ Right e
   traverseDims evalDim t
   where
@@ -771,8 +803,19 @@ evalType outer_bound t = do
 -- size-dependent function type, or one that has existentials.
 evalTypeFully :: EvalType -> EvalM ValueType
 evalTypeFully t = do
-  let evalDim (SizeClosure env e) = asInt64 <$> evalWithExts env e
-  bitraverse evalDim pure t
+  let evalDim (SizeClosure env e) = evalSize env e
+  t' <- bitraverse evalDim pure t
+  when (usesUnknown t') $ unknownSizeError mempty mempty
+  pure t'
+  where
+    -- Unknown sizes are only allowed inside sum types
+    usesUnknown :: TypeBase Int64 u -> Bool
+    usesUnknown (Array _ dims et) =
+      unknownSize `elem` shapeDims dims || usesUnknown (Scalar et)
+    usesUnknown (Scalar (Record fs)) = any usesUnknown fs
+    usesUnknown (Scalar (Arrow _ _ _ t1 (RetType _ t2))) =
+      usesUnknown t1 || usesUnknown t2
+    usesUnknown _ = False
 
 evalTermVar :: Env -> QualName VName -> StructType -> EvalM Value
 evalTermVar env qv t =
@@ -806,8 +849,7 @@ sumValueShape env t c vs =
       let payload_shapes = map valueShape vs
           learned =
             i64Env $ mconcat $ maybe [] (zipWith learn payload_shapes) $ M.lookup c cs
-          evalDim (SizeClosure denv e) =
-            asInt64 <$> evalWithExts (learned <> denv) e
+          evalDim (SizeClosure denv e) = evalSize (learned <> denv) e
           onConstr c' fts
             | c' == c = pure payload_shapes
             | otherwise = map typeShape <$> mapM (bitraverse evalDim pure) fts
@@ -1126,22 +1168,28 @@ eval _ (ArrayVal vs _ _) =
 eval env (AppExp e (Info (AppRes t retext))) = do
   v <- evalAppExp env e
   returned env (toStruct t) retext v
-eval env (Var qv (Info t) _) = evalTermVar env qv (toStruct t)
+eval env (Var qv (Info t) loc)
+  | Just TermUnknownSize <- lookupVar qv env = unknownSizeError loc env
+  | otherwise = evalTermVar env qv (toStruct t)
 eval env (Ascript e _ _) = eval env e
 eval env (Coerce e te (Info t) loc) = do
   v <- eval env e
-  t' <- evalTypeFully $ expandType env t
+  -- Fails on unknown sizes
+  let evalDim (SizeClosure denv d) = asInt64 <$> evalWithExts denv d
+  t' <- bitraverse evalDim pure $ expandType env t
   case checkShape (typeShape t') (valueShape v) of
     Just _ -> pure v
-    Nothing ->
-      bad loc env . docText $
-        "Value"
-          <+> dquotes (prettyValue v)
-          <+> "of shape"
-          <+> dquotes (pretty (valueShape v))
-          <+> "cannot match shape of type"
-          <+> dquotes (pretty te)
-          <+> parens (dquotes (pretty t'))
+    Nothing
+      | unknownSize `elem` valueShape v -> unknownSizeError loc env
+      | otherwise ->
+          bad loc env . docText $
+            "Value"
+              <+> dquotes (prettyValue v)
+              <+> "of shape"
+              <+> dquotes (pretty (valueShape v))
+              <+> "cannot match shape of type"
+              <+> dquotes (pretty te)
+              <+> parens (dquotes (pretty t'))
 eval _ (IntLit v (Info t) _) =
   case t of
     Scalar (Prim (Signed it)) ->
@@ -1287,6 +1335,7 @@ substituteInModule substs = onModule
     onTerm (TermValue t v) = TermValue t v
     onTerm (TermPoly t v) = TermPoly t v
     onTerm (TermModule m) = TermModule $ onModule m
+    onTerm TermUnknownSize = TermUnknownSize
 
 evalModuleVar :: Env -> QualName VName -> EvalM Module
 evalModuleVar env qv =
@@ -1356,14 +1405,10 @@ evalModExp env (ModApply f e (Info psubst) (Info rsubst) _) = do
 extCall :: Name -> ResRetType -> Env -> [Value] -> EvalM Value
 extCall n ret env ps = do
   v <- liftF . (`ExtOpFFI` id) . call =<< resShapeOf ext (expandType env t)
-  -- An existential size that the server cannot reveal is one that occurs only
-  -- in the payload of an absent constructor. It is observable by binding it in
-  -- a size pattern, so this differs from the interpreter, which knows the
-  -- actual size. Like the C API, we use 0 for the arrays of an absent
-  -- constructor.
+  -- Existential sizes that only occur in absent constructors are unknown
   let ext_env =
         i64Env $
-          resolveExistentials ext t (valueShape v) <> M.fromList (map (,0) ext)
+          resolveExistentials ext t (valueShape v) <> M.fromList (map (,unknownSize) ext)
   completeSums (ext_env <> env) t v
   where
     ext = retDims ret

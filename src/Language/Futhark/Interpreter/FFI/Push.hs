@@ -32,6 +32,10 @@ get rshp@(I.ShapeDim {}) vr
       -- Retrieving the array in one go is much faster than element by
       -- element.
       maybe (getArray rshp) (pure . I.fromDataValue) =<< getData vr
+  | I.ShapeRecord fs <- elemOf rshp,
+    M.null fs =
+      -- Units have no contents
+      pure $ zipFields rshp []
   | I.ShapeRecord _ <- elemOf rshp = do
       -- Unzip on the server, so fields are fetched in bulk
       fts <- fieldOrder =<< elemType =<< vtype vr
@@ -124,7 +128,9 @@ put tn pv@(I.ValueArray shp _)
   | otherwise = do
       et <- elemType tn
       let es = flatten pv
-          putElems = mapM (put et) es >>= mkArray tn (dims shp)
+          putElems
+            | null es, any (/= 0) (elemOf shp) = losesSize
+            | otherwise = mapM (put et) es >>= mkArray tn (dims shp)
 
       case primArrayData et (dims shp) =<< mapM primOf es of
         -- Arrays of primitives
@@ -155,6 +161,8 @@ put tn (I.ValueRecord vm) = do
   fm <- M.fromList <$> fieldOrder tn
   vrm <- sequence $ M.intersectionWith put fm vm
   mkRecord tn vrm
+put _ (I.ValueSum (I.ShapeSum cs) vn _)
+  | any (any (any (/= 0))) (M.delete vn cs) = losesSize
 put tn (I.ValueSum _ vn vs) = do
   vts <-
     throwNothing ("Invalid variant " ++ nameToString vn ++ " in type " ++ T.unpack tn ++ ".") . M.lookup vn
@@ -171,6 +179,14 @@ put tn v@(I.ValueLazyFFI {}) = do
   put tn iv
 put _ I.ValueAD {} = throwError "AD is not supported in FFI calls."
 put _ v = error $ "Values of type " ++ show v ++ " are unsupported in FFI."
+
+-- | The server sets the sizes of absent constructors to 0, so reject sums that
+-- would lose one
+losesSize :: ServerM a
+losesSize =
+  throwError $
+    "A sum cannot be passed to a compiled entry point if a constructor that is absent from it "
+      ++ "has a nonempty array, as the size of the array would be lost."
 
 -- | The shape of the innermost elements of an array
 elemOf :: I.ValueShape -> I.ValueShape
