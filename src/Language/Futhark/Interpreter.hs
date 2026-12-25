@@ -283,13 +283,13 @@ unknownSizeError loc env =
 -- | Evaluate a size, which is unknown if it depends on an unknown size
 evalSize :: Env -> Exp -> EvalM Int64
 evalSize env e = do
-  size_env <- extEnv
-  let unknown v = case M.lookup v $ envTerm $ size_env <> env of
+  env' <- (<> env) <$> extEnv
+  let unknown v = case M.lookup v $ envTerm env' of
         Just TermUnknownSize -> True
         _ -> False
   if any unknown $ fvVars $ freeInExp e
     then pure unknownSize
-    else asInt64 <$> eval (size_env <> env) e
+    else asInt64 <$> eval env' e
 
 evalResolved ::
   ([(VName, ([VName], EvalType))], [(VName, SizeClosure)]) ->
@@ -1168,9 +1168,11 @@ eval _ (ArrayVal vs _ _) =
 eval env (AppExp e (Info (AppRes t retext))) = do
   v <- evalAppExp env e
   returned env (toStruct t) retext v
-eval env (Var qv (Info t) loc)
-  | Just TermUnknownSize <- lookupVar qv env = unknownSizeError loc env
-  | otherwise = evalTermVar env qv (toStruct t)
+eval env (Var qv (Info t) loc) =
+  case lookupVar qv env of
+    Just (TermValue _ v) -> pure v
+    Just TermUnknownSize -> unknownSizeError loc env
+    _ -> evalTermVar env qv (toStruct t)
 eval env (Ascript e _ _) = eval env e
 eval env (Coerce e te (Info t) loc) = do
   v <- eval env e
