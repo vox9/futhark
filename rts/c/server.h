@@ -785,9 +785,7 @@ void cmd_new_array(struct server_state *s, const char *args[]) {
   if (type == NULL) {
     return;
   }
-  struct variable *to = create_variable(s, to_name, type);
-
-  if (to == NULL) {
+  if (get_variable(s, to_name) != NULL) {
     failure();
     printf("Variable already exists: %s\n", to_name);
     return;
@@ -891,13 +889,26 @@ void cmd_new_array(struct server_state *s, const char *args[]) {
     }
   }
 
+  struct variable *to = create_variable(s, to_name, type);
+
   // The copy from 'values' may be asynchronous, so we must synchronise
   // before freeing it.
   int err = a->new(s->ctx, value_ptr(&to->value), a->info != NULL ? (void*)values : value_ptrs, dims);
-  err |= futhark_context_sync(s->ctx);
+  int sync_err = futhark_context_sync(s->ctx);
+  int oom = err == FUTHARK_OUT_OF_MEMORY || sync_err == FUTHARK_OUT_OF_MEMORY;
+  err |= sync_err;
   free(value_ptrs);
   free(values);
-  error_check(s, err);
+
+  if (oom) {
+    oom_failure(s);
+  } else {
+    error_check(s, err);
+  }
+
+  if (err != 0) {
+    drop_variable(s, to);
+  }
 }
 
 void cmd_set(struct server_state *s, const char *args[]) {

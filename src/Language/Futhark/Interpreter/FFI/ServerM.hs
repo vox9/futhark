@@ -362,9 +362,12 @@ mkArray tn dims vs = do
     throwError $ "TODO: Cannot construct an array of " ++ show (length vs) ++ " elements of type " ++ T.unpack tn ++ " on the server, as the command is too long."
 
   s <- askServer
-  vns <- mapM varName vs
   dst <- uniqueName
-  liftIO (FS.cmdNewArray s dst tn (map fromIntegral dims) vns) >>= throwServerJust ("cmdNewArray failed on type " ++ T.unpack tn ++ " with variables " ++ csList (map T.unpack vns) ++ ".")
+  -- The names are read by the command itself, so the elements stay alive
+  -- during the collection of a retry.
+  let names = mapM (\(ValueRef r) -> readIORef r) vs
+  retryOOM (FS.cmdNewArray s dst tn (map fromIntegral dims) =<< names)
+    >>= throwServerJust ("cmdNewArray failed on type " ++ T.unpack tn ++ ".")
   mkValueRef dst
 
 shape :: ValueRef -> ServerM [Int64]

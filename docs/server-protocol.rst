@@ -31,10 +31,10 @@ line by itself to indicate that a command has finished.  It will also print
 fails, the process will terminate.  If a command fails, the server will print
 ``%%% FAILURE`` followed by the error message, and then ``%%% OK`` when it is
 ready for more input. Some output may also precede ``%%% FAILURE``, e.g. logging
-statements that occured before failure was detected.  If ``call`` or
-``restore`` fails because the program ran out of memory, the first line of the
-error message is ``Out of memory.``, so that a client can free variables and try
-again.  Fatal errors that lead to server shutdown may be printed to stderr.
+statements that occured before failure was detected.  If ``call``,
+``restore``, or ``new_array`` fails because the program ran out of memory, the
+first line of the error message is ``Out of memory.``, so that a client can free
+variables and try again.  Fatal errors that lead to server shutdown may be printed to stderr.
 
 Variables
 ---------
