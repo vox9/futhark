@@ -56,7 +56,7 @@ prepareNewMem arr space shape pt = do
     [C.cexp|$exp:arr->mem|]
     [C.cexp|$exp:arr_size * $int:(primByteSize pt::Int)|]
     space
-    [C.cstm|err = 1;|]
+    [C.cstm|err = FUTHARK_OUT_OF_MEMORY;|]
 
 arrayLibraryFunctions ::
   Publicness ->
