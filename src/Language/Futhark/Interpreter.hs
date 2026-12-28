@@ -524,6 +524,16 @@ force v
   | FFI.hasLazy v = liftF $ ExtOpFFI (FFI.getLazy v) id
   | otherwise = pure v
 
+-- | As 'force', but for an array that is about to be updated at the given
+-- indexes, where only the part that is written to must be in full.
+forceAt :: [Indexing] -> Value -> EvalM Value
+forceAt (IndexingFix i : is) (ValueArray shape arr)
+  | i >= 0,
+    i < arrayLength arr = do
+      v <- forceAt is $ arr ! fromIntegral i
+      pure $ ValueArray shape $ arr // [(fromIntegral i, v)]
+forceAt _ v = force v
+
 fromArray :: Value -> EvalM (ValueShape, [Value])
 fromArray v =
   force v >>= \case
@@ -1293,7 +1303,7 @@ evalUpdateSteps env = go
     go (UpdateStepSlice is : rest) arr newv = do
       is' <- mapM (evalDimIndex env) is
       -- 'writeArray' cannot update an array residing on a server.
-      arr' <- force arr
+      arr' <- forceAt is' arr
       v <- runMaybeT $ indexArray is' arr'
       case v of
         Nothing -> pure Nothing
