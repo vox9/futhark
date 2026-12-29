@@ -1629,7 +1629,7 @@ doJVP2 f v0 s0 = do
             v
 
   -- Run the function, and turn its outputs into a list of Values
-  o <- apply noLoc mempty f v'
+  o <- force =<< apply noLoc mempty f v'
   let o' = fst $ valueAccum (\a b -> (b : a, b)) [] o
 
   -- For each output..
@@ -1682,7 +1682,7 @@ doVJP2 f v0 s0 = do
               valueAccum (\a b -> (b : a, b)) [] s
 
   -- Run the function, and turn its outputs into a list of Values
-  o <- apply noLoc mempty f v'
+  o <- force =<< apply noLoc mempty f v'
   let o' = fst $ valueAccum (\a b -> (b : a, b)) [] o
 
   -- For each output..
