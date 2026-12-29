@@ -174,7 +174,7 @@ check 'ca2 [-1,-2]'
 check 'ca2 pa1'
 check 'ca3 [1,-2,3]'
 check 'ca3 [-1,-2]'
-check 'ca3[1]'
+check '(ca3 [1,-2,3])[1]'
 check 'ca4 [1,-2,3]'
 check 'ca4 [-1,-2]'
 check '(ca4 [1,-2,3]).0'
@@ -241,7 +241,7 @@ check '(pa2[0], pa2[1]) == (pa2[0], pa2[1])'
 # may change; the rest of the destination must survive.
 check '[7,8,9,10] with [0:3] = pa2[0]'
 check '[7,8,9,10] with [1:4] = pa2[1]'
-check 'copy pa3 with [0:2] = pa2[0:2]'
+check 'copy pa3 with [0:2] = pa3[1:3]'
 
 # Tracing must show the value, not a reference to it.
 check '#[trace] pa1'
