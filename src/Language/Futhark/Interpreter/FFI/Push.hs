@@ -56,10 +56,18 @@ get rshp@(I.ShapeDim {}) vr
 get (I.ShapeRecord sm) vr =
   I.ValueRecord
     <$> sequence (M.mapWithKey (\fn cshp -> project vr fn >>= get cshp) sm)
-get shp@(I.ShapeSum sm) vr = do
+get (I.ShapeSum sm) vr = getSum get sm vr
+
+-- | Get a sum, using the given function for each part of its payload.
+getSum ::
+  (I.ValueShape -> ValueRef -> ServerM (I.Value m)) ->
+  M.Map Name [I.ValueShape] ->
+  ValueRef ->
+  ServerM (I.Value m)
+getSum f sm vr = do
   (vn, vrs) <- destruct vr
   shps <- throwNothing ("Invalid variant " ++ nameToString vn ++ " in shape " ++ show sm ++ ".") $ M.lookup vn sm
-  I.ValueSum shp vn <$> zipWithM get shps vrs
+  I.ValueSum (I.ShapeSum sm) vn <$> zipWithM f shps vrs
 
 -- | Does this value contain any references to values residing on a server?
 hasLazy :: I.Value m -> Bool
@@ -89,13 +97,15 @@ getLazy v0 = evalStateT (go v0) M.empty
           pure v
     go v = pure v
 
--- | As 'get', but arrays, including those in records, are left on the server.
+-- | As 'get', but arrays, including those in records and sums, are left on the
+-- server.
 lazyGet :: I.ValueShape -> ValueRef -> ServerM (I.Value m)
 lazyGet shp@(I.ShapeDim {}) vr = pure $ I.ValueLazyFFI shp vr []
 lazyGet (I.ShapeRecord sm) vr =
   I.ValueRecord
     <$> sequence (M.mapWithKey (\fn cshp -> project vr fn >>= lazyGet cshp) sm)
-lazyGet shp vr = get shp vr
+lazyGet (I.ShapeSum sm) vr = getSum lazyGet sm vr
+lazyGet I.ShapeLeaf vr = get I.ShapeLeaf vr
 
 lazyResult :: ResShape -> ValueRef -> ServerM (I.Value m)
 lazyResult (ResRecord fs) vr =
@@ -105,7 +115,7 @@ lazyResult (ResSum cs) vr = do
   rshps <- throwNothing ("Unexpected variant " ++ nameToString vn ++ ".") $ M.lookup vn cs
   shps <- zipWithM resultShape rshps vrs
 
-  I.ValueSum (I.ShapeSum (M.singleton vn shps)) vn <$> zipWithM get shps vrs
+  I.ValueSum (I.ShapeSum (M.singleton vn shps)) vn <$> zipWithM lazyGet shps vrs
 lazyResult rshp vr = flip lazyGet vr =<< resultShape rshp vr
 
 -- | Put these values on the server as the arguments of the given entry point.
